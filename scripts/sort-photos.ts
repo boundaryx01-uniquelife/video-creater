@@ -4,6 +4,7 @@
 // 사용:
 //   npm run sort:photos -- scan   --photos <사진 폴더> --plan <plan.json> --out <작업 폴더> [--offset 폴더=+09:00] [--shift 폴더=분] [--picks 5] [--repick]
 //   npm run sort:photos -- export --plan <plan.json> --out <작업 폴더> [--photos <사진 폴더>]
+//   npm run sort:photos -- plan   --app <trip-manager 폴더> --out <plan.json>   (여행 앱 일정으로 계획표 만들기)
 // 자세한 설명: docs/sort-photos.md
 //
 // 원본 폴더는 읽기만 한다. 네트워크 요청 없음.
@@ -16,6 +17,7 @@ import type { RawPhoto, Photo } from '../src/analysis/types.ts';
 import type { PhotoSpec } from '../src/analysis/videoData.ts';
 import type { TravelProps, Stop, Mode } from '../src/travel/types.ts';
 import { pixelStats, wallTime } from './travel/analyze-photos.ts';
+import { loadApp, planFromApp } from './travel/from-app.ts';
 
 /* ---------- 계획표 ---------- */
 export type PlanStop = {
@@ -24,6 +26,7 @@ export type PlanStop = {
   from?: string; to?: string;          // 현지 HH:MM (그 정차지의 tz 기준, 자정을 넘지 않음)
   tz?: string;                         // IANA 시간대. 없으면 plan.tz
   mode?: Mode;                         // 다음 정차지까지 이동수단
+  auto?: { name: string; radiusKm?: number; lat?: number; lon?: number }; // plan --app 이 만든 값(다시 만들 때 사람이 고친 값만 유지하려고 남김)
 };
 export type Plan = { title: string; sub?: string; range?: string; kicker?: string; tz: string; colors?: Partial<TravelProps['colors']>; stops: PlanStop[] };
 
@@ -249,7 +252,7 @@ async function sheets(recs: Rec[], plan: Plan, picks: Record<string, number[]>, 
 function folderOpts() {
   const offsets = new Map<string, number>(), shifts = new Map<string, number>();
   for (const o of args('offset')) { const [f, v] = o.split('='); const m = parseOff(v ?? ''); if (!f || m == null) throw new Error(`--offset 형식: 폴더=+09:00 (받은 값: ${o})`); offsets.set(f, m); }
-  for (const o of args('shift')) { const [f, v] = o.split('='); const m = Number(v); if (!f || !v || !Number.isFinite(m)) throw new Error(`--shift 형식: 폴더=분, 예: 준이폰=-5 (받은 값: ${o})`); shifts.set(f, m); }
+  for (const o of args('shift')) { const [f, v] = o.split('='); const m = Number(v); if (!f || !v || !Number.isFinite(m)) throw new Error(`--shift 형식: 폴더=분, 예: 가족폰=-5 (받은 값: ${o})`); shifts.set(f, m); }
   return { offsets, shifts };
 }
 
@@ -325,11 +328,17 @@ async function exportTrip() {
   const stops: Stop[] = [], planIdx: number[] = [], warn: string[] = [];
   for (const [si, s] of plan.stops.entries()) {
     const ids = (picks[s.key] ?? []).filter((id) => byId.get(id)?.utc != null);
-    if (!ids.length) { warn.push(`${s.key}: 고른 사진이 없어 뺌`); continue; }
     const rs = ids.map((id) => byId.get(id)!).sort((a, b) => a.utc! - b.utc!), tz = s.tz ?? plan.tz;
     const gps = idx.photos.filter((r) => r.stop === s.key && r.lat != null);
     const lat = s.lat ?? (gps.length ? gps.reduce((a, r) => a + r.lat!, 0) / gps.length : undefined), lon = s.lon ?? (gps.length ? gps.reduce((a, r) => a + r.lon!, 0) / gps.length : undefined);
     if (lat == null || lon == null) { warn.push(`${s.key}: 좌표가 없어 뺌 (plan.json 에 lat·lon 을 넣으세요)`); continue; }
+    if (!rs.length) {
+      // 사진이 없어도 일정의 정차지는 남긴다: 지도에서 지나가며 이름만 보여 준다. 바로 앞 정차지와 300m 안이면 지도에서 구분되지 않으니 뺀다
+      const last = stops.at(-1);
+      if (last && km(last, { lat, lon }) < 0.3) { warn.push(`${s.key}: 고른 사진이 없고 앞 정차지(${last.name})와 가까워 뺌`); continue; }
+      stops.push({ name: s.name, sub: s.caption ?? s.sub ?? '', lat: +lat.toFixed(5), lon: +lon.toFixed(5), arrive: `${s.date}T${s.from ?? s.to ?? '12:00'}`, tz, photos: [] });
+      planIdx.push(si); warn.push(`${s.key}: 고른 사진이 없어 이름만 나옵니다`); continue;
+    }
     const specs: PhotoSpec[] = [];
     for (const [i, r] of rs.entries()) {
       const src = `media/tr_${tid(r.id)}.jpg`, f = made[s.key]?.[r.id], copy = f ? path.join(work, 'picks', safe(s.key), f) : undefined;
@@ -342,9 +351,21 @@ async function exportTrip() {
     stops.push({ name: s.name, sub: s.caption ?? s.sub ?? '', lat: +lat.toFixed(5), lon: +lon.toFixed(5), arrive: fmt(toWall(rs[0].utc!, tz)), depart: fmt(toWall(rs.at(-1)!.utc!, tz)), tz, photos: specs });
     planIdx.push(si);
   }
-  // 이동수단은 계획표에서 바로 이어지는 두 정차지 사이에만 적용한다. 중간이 빠졌으면 자동 추정에 맡긴다
+  // 사진이 없는 정차지의 시각은 계획표의 추정값이라, 앞뒤 정차지의 실제(사진) 시각 사이로 맞춘다(같은 시간대일 때)
+  for (let i = 0; i < stops.length; i++) {
+    const st = stops[i]; if (st.photos.length) continue;
+    const p = stops[i - 1], n = stops[i + 1], same = (o?: Stop) => !!o && (o.tz ?? plan.tz) === (st.tz ?? plan.tz);
+    if (same(p) && st.arrive < (p!.depart ?? p!.arrive)) st.arrive = p!.depart ?? p!.arrive;
+    if (same(n) && st.arrive > n!.arrive) st.arrive = n!.arrive;
+  }
+  // 이동수단: 다음에 남은 정차지로 들어가는 구간의 계획표 이동수단(중간 정차지가 빠졌으면 빠진 곳 중 가장 뒤에 적힌 값)
   const modeOverride: Record<number, Mode> = {};
-  for (let i = 0; i < stops.length - 1; i++) { const m = plan.stops[planIdx[i]].mode; if (m && planIdx[i + 1] === planIdx[i] + 1) modeOverride[i] = m; }
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = planIdx[i], b = planIdx[i + 1];
+    let m: Mode | undefined; for (let k = b - 1; k >= a && !m; k--) m = plan.stops[k].mode;
+    if (!m && b !== a + 1 && km(stops[i], stops[i + 1]) > 1.5) m = 'train';
+    if (m) modeOverride[i] = m;
+  }
   const props: TravelProps = {
     info: { kicker: plan.kicker ?? 'TRAVEL LOG', title: plan.title, sub: plan.sub ?? '', range: plan.range ?? '' },
     colors: { accent: '#ff6b4a', light: '#efe9dc', ink: '#0f2a35', ocean: '#0f2b36', land: '#e8e0cf', ...(plan.colors ?? {}) }, // 기본값은 여행 모드와 같다
@@ -355,9 +376,21 @@ async function exportTrip() {
   for (const w of warn) console.log(`[주의] ${w}`);
 }
 
+/* ---------- plan: 여행 앱 일정 → plan.json ---------- */
+async function planCmd() {
+  const out = path.resolve(arg('out')!), keep = fs.existsSync(out) ? (JSON.parse(fs.readFileSync(out, 'utf8')) as Plan) : undefined;
+  const { plan, notes } = planFromApp(await loadApp(arg('app')!), keep);
+  fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, JSON.stringify(plan, null, 1));
+  console.log(`앱 일정에서 정차지 ${plan.stops.length}곳 → ${out}`);
+  for (const s of plan.stops) console.log(`  ${s.date.slice(5)} ${(s.from ?? '').padEnd(5)}~${(s.to ?? '').padEnd(5)} ${s.name}${s.lat == null ? ' (좌표 없음)' : ''}${s.mode ? ` → ${s.mode}` : ''}`);
+  if (keep) console.log('이전 plan.json 의 제목·색·caption·이름·반경은 유지했습니다');
+  for (const n of notes) console.log(`[참고] ${n}`);
+}
+
 const cmd = process.argv[2];
 try {
   if (cmd === 'scan' && arg('photos') && arg('plan') && arg('out')) await scan();
   else if (cmd === 'export' && arg('plan') && arg('out')) await exportTrip();
-  else { console.error('사용: sort:photos -- scan --photos <폴더> --plan <plan.json> --out <작업 폴더> | export --plan <plan.json> --out <작업 폴더> [--photos <폴더>]'); process.exit(2); }
+  else if (cmd === 'plan' && arg('app') && arg('out')) await planCmd();
+  else { console.error('사용: sort:photos -- plan --app <trip-manager 폴더> --out <plan.json> | scan --photos <폴더> --plan <plan.json> --out <작업 폴더> | export --plan <plan.json> --out <작업 폴더> [--photos <폴더>]'); process.exit(2); }
 } catch (e: any) { console.error(`실패: ${e?.message ?? e}`); process.exit(1); }

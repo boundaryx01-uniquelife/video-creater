@@ -3,7 +3,7 @@ import { AbsoluteFill, Sequence } from 'remotion';
 import type { TravelProps } from './types.ts';
 import { legsOf } from './geo.ts';
 import { useTravelAssets } from './TravelMap';
-import { planTravel, stopCardSpec, stopChapter, T_CARD } from './plan.ts';
+import { passOnly, planTravel, stopCardSpec, stopChapter } from './plan.ts';
 import { TravelIntro, TravelLeg, TravelOutro } from './TravelScenes';
 import { ModeCard } from '../modes/ModeScenes';
 import { FlowScene } from '../intros/FlowScene';
@@ -24,7 +24,9 @@ export const TravelVideo: React.FC<TravelProps> = (p) => {
           <Sequence key={k} from={s.from} durationInFrames={s.dur}>
             {s.type === 'intro' && <TravelIntro p={p} legs={legs} assets={assets} />}
             {s.type === 'leg' && <TravelLeg p={p} legs={legs} assets={assets} i={i} dur={s.dur} />}
-            {s.type === 'card' && <ModeCard mode="journey" spec={stopCardSpec(p, legs, i)} photos={{ card: p.stops[legs[i].b].photos[0].src }} matchCut={p.stops[legs[i].b].photos[0].aspect >= 1.2} dur={T_CARD} />}
+            {s.type === 'card' && (passOnly(p, legs, i)
+              ? <ModeCard mode="journey" spec={stopCardSpec(p, legs, i)} noPhoto dur={s.dur} />
+              : <ModeCard mode="journey" spec={stopCardSpec(p, legs, i)} photos={{ card: p.stops[legs[i].b].photos[0].src }} matchCut={p.stops[legs[i].b].photos[0].aspect >= 1.2} dur={s.dur} />)}
             {s.type === 'flow' && <FlowScene ch={stopChapter(p, legs, i, s.from)} wipe="#08161c" bug="TRAVEL LOG" />}
             {s.type === 'outro' && <TravelOutro p={p} legs={legs} assets={assets} />}
           </Sequence>

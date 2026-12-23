@@ -145,17 +145,18 @@ const RailView: React.FC<{ r: Rail; m: ModeSpec; x0: number; x1: number; y: numb
   return (<g>
     <path d={path} fill="none" stroke={ink} strokeWidth={3} opacity={0.2} strokeDasharray="6 8" />
     <path d={pts.slice(0, r.active + 1).map((p, i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join(' ')} fill="none" stroke={m.accent} strokeWidth={5} strokeDasharray={600} strokeDashoffset={600 * (1 - a)} />
-    {pts.map((p, i) => <g key={i}><circle cx={p.x} cy={p.y} r={i === r.active ? 11 : 6} fill={i === r.active ? m.accent : '#fff'} stroke={ink} strokeWidth={2} opacity={i <= r.active ? 1 : 0.5} /><T x={p.x} y={p.y + 46} textAnchor="middle" fontWeight={i === r.active ? 800 : 600} opacity={i === r.active ? 1 : 0.55}>{labels[i]}</T></g>)}
+    {pts.map((p, i) => <g key={i}><circle cx={p.x} cy={p.y} r={i === r.active ? 11 : 6} fill={i === r.active ? m.accent : '#fff'} stroke={ink} strokeWidth={2} opacity={i <= r.active ? 1 : 0.5} />{(n <= 8 || i === r.active || ((i === 0 || i === n - 1) && Math.abs(i - r.active) * ((w - 40) / (n - 1)) >= 110)) && <T x={p.x} y={p.y + 46} textAnchor="middle" fontWeight={i === r.active ? 800 : 600} opacity={i === r.active ? 1 : 0.55}>{labels[i]}</T>}</g>)}
   </g>);
 };
 
 /* ---------- 챕터 카드 ---------- */
-export const ModeCard: React.FC<{ mode: string; spec?: ModeSpec; photos?: Slots; matchCut?: boolean; dur?: number }> = ({ mode, spec, photos, matchCut = false, dur = 84 }) => {
+/** noPhoto: 사진이 없는 정차지(지나가는 곳). 사진 자리를 강조색 면으로 채운다 */
+export const ModeCard: React.FC<{ mode: string; spec?: ModeSpec; photos?: Slots; matchCut?: boolean; dur?: number; noPhoto?: boolean }> = ({ mode, spec, photos, matchCut = false, dur = 84, noPhoto = false }) => {
   const m = spec ?? MODES[mode], c = m.card, f = useCurrentFrame(); const { W, H, PAD, PW, portrait } = useGeo(); const LW = W - PW;
   const reveal = prog(f, 2, 22, easeInOut), expand = matchCut ? prog(f, dur - 22, 20, easeInOut) : 0, textOut = matchCut ? prog(f, dur - 24, 14, easeInOut) : 0;
   if (portrait) {
     // 세로: 위쪽에 글자·통계·레일, 아래쪽 밴드에 대표 사진(매치컷이면 전체 화면으로 펼쳐짐)
-    const PT = Math.round(H * 0.55), top = lerp(H - (H - PT) * reveal, 0, expand);
+    const PT = Math.round(H * 0.55), top = noPhoto ? lerp(H, Math.round(H * 0.84), reveal) : lerp(H - (H - PT) * reveal, 0, expand);
     const bigFs = Math.min(Math.round(H * 0.11), fitFont(c.big, 999, W - PAD * 2 + 8, 0.9)), y0 = Math.round(H * 0.075) + 60;
     return (
       <AbsoluteFill style={{ background: m.light, fontFamily: FONT_UI, color: m.ink, overflow: 'hidden' }}>
@@ -170,8 +171,8 @@ export const ModeCard: React.FC<{ mode: string; spec?: ModeSpec; photos?: Slots;
           </div>
           <svg width={W} height={H} style={{ position: 'absolute', left: 0, top: 0 }}><RailView r={c.rail} m={m} x0={PAD} x1={W - PAD} y={PT - 200} f={f} /></svg>
         </div>
-        <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top, overflow: 'hidden', background: '#000' }}>
-          <Photo src={photos?.card ?? img(m, 'P', 2)} scale={interpolate(f, [0, dur], [1.16, 1.04])} />
+        <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top, overflow: 'hidden', background: noPhoto ? m.accent : '#000' }}>
+          {!noPhoto && <Photo src={photos?.card ?? img(m, 'P', 2)} scale={interpolate(f, [0, dur], [1.16, 1.04])} />}
         </div>
       </AbsoluteFill>
     );
@@ -190,8 +191,8 @@ export const ModeCard: React.FC<{ mode: string; spec?: ModeSpec; photos?: Slots;
         </div>
         <svg width={LW} height={H} style={{ position: 'absolute', left: 0, top: 0 }}><RailView r={c.rail} m={m} x0={PAD} x1={LW - PAD} y={H - 250} f={f} /></svg>
       </div>
-      <div style={{ position: 'absolute', inset: 0, clipPath: `inset(${(1 - reveal) * 100}% 0 0 ${lerp(LW, 0, expand)}px)`, overflow: 'hidden', background: '#000' }}>
-        <div style={{ position: 'absolute', left: lerp(LW, 0, expand), top: 0, right: 0, bottom: 0 }}><Photo src={photos?.card ?? img(m, 'P', 2)} scale={interpolate(f, [0, dur], [1.16, 1.04])} /></div>
+      <div style={{ position: 'absolute', inset: 0, clipPath: `inset(${(1 - reveal) * 100}% 0 0 ${noPhoto ? Math.round(W * 0.86) : lerp(LW, 0, expand)}px)`, overflow: 'hidden', background: noPhoto ? m.accent : '#000' }}>
+        {!noPhoto && <div style={{ position: 'absolute', left: lerp(LW, 0, expand), top: 0, right: 0, bottom: 0 }}><Photo src={photos?.card ?? img(m, 'P', 2)} scale={interpolate(f, [0, dur], [1.16, 1.04])} /></div>}
       </div>
     </AbsoluteFill>
   );
