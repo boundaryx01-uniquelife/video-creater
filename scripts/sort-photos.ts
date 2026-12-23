@@ -102,8 +102,10 @@ async function readOne(abs: string, rel: string, id: number, thumbs: string): Pr
 function timeOf(r: Rec, tz: string, offsets: Map<string, number>, shifts: Map<string, number>) {
   r.utc = r.wall = r.offsetSrc = undefined;
   if (r.exWall == null) return;
-  const w = r.exWall + (shifts.get(r.folder) ?? 0); r.wall = w;
-  if (offsets.has(r.folder)) { r.utc = w - offsets.get(r.folder)!; r.offsetSrc = 'option'; }
+  // --offset·--shift 의 이름은 하위 폴더 이름이나 기종(EXIF Model)과 맞춘다. 폰 사진이 한 폴더에 섞여 있어도 기종으로 나눌 수 있다
+  const pick = (m: Map<string, number>) => (m.has(r.folder) ? m.get(r.folder) : r.model && m.has(r.model) ? m.get(r.model) : undefined);
+  const off = pick(offsets), w = r.exWall + (pick(shifts) ?? 0); r.wall = w;
+  if (off != null) { r.utc = w - off; r.offsetSrc = 'option'; }
   else if (r.exOff != null) { r.utc = w - r.exOff; r.offsetSrc = 'exif'; }
   else { r.utc = toUtc(w, tz); r.offsetSrc = 'assumed'; }
 }
@@ -286,6 +288,8 @@ async function scan() {
   const lines = [`사진 ${files.length}개 중 분석 ${recs.length}장, 실패 ${failed.length}장, 건너뜀 ${skipped.length}개${heic ? ` (HEIC ${heic}개는 읽지 못하니 JPG로 바꿔 넣으세요)` : ''}`];
   const noTime = recs.filter((r) => r.utc == null).length, out = recs.filter((r) => r.utc != null && !r.stop).length, assumed = recs.filter((r) => r.offsetSrc === 'assumed').length;
   lines.push(`촬영 시각 없음 ${noTime}장, 여행 날짜 밖 ${out}장, 시간대 정보가 없어 계획표 시간대로 본 사진 ${assumed}장`);
+  const models = new Map<string, number>(); for (const r of recs) models.set(r.model ?? '(기종 없음)', (models.get(r.model ?? '(기종 없음)') ?? 0) + 1);
+  lines.push(`기종: ${[...models].map(([m, n]) => `${m} ${n}장`).join(', ')}  (--shift "기종=분" 으로 폰별 시계를 맞출 수 있음)`);
   if (keep) lines.push('이전에 고친 선택을 유지했습니다 (새로 추천하려면 --repick)');
   lines.push('', '정차지 | 전체 | 위치로 | 시각으로 | 연사·중복 제외 | 흐림·노출 제외 | 시트 후보 | 고른 컷');
   const keys = [...plan.stops.map((s) => s.key), ...new Set(recs.filter((r) => r.stop?.endsWith('-기타')).map((r) => r.stop!))];
