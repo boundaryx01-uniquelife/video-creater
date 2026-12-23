@@ -18,7 +18,7 @@ export async function fetchStreets(b: BBox): Promise<{ streets: Street[]; walkab
   const bb = `${b[1].toFixed(5)},${b[0].toFixed(5)},${b[3].toFixed(5)},${b[2].toFixed(5)}`;
   const q = `[out:json][timeout:90];(way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|pedestrian|footway|path|steps|cycleway|track)(_link)?$"](${bb});way["railway"="rail"](${bb});way["waterway"~"^(river|canal)$"](${bb}););out geom qt;`;
   fs.mkdirSync(DIR, { recursive: true }); const f = path.join(DIR, crypto.createHash('sha1').update(q).digest('hex').slice(0, 16) + '.json');
-  if (!fs.existsSync(f)) { try { await run('curl', ['-sS', '-f', '-m', '120', '--retry', '1', '-o', f, '--data-urlencode', 'data=' + q, 'https://overpass-api.de/api/interpreter']); } catch (e: any) { try { fs.unlinkSync(f); } catch { /* 없음 */ } console.warn('OSM 요청 실패:', String(e.stderr ?? e).slice(0, 160)); return null; } }
+  if (!fs.existsSync(f)) { try { await run('curl', ['-sS', '-f', '-m', '120', '--retry', '1', '-A', 'photo-video-travel/0.1', '-H', 'Accept: application/json', '-o', f, '--data-urlencode', 'data=' + q, 'https://overpass-api.de/api/interpreter']); /* Overpass 는 이름 없는 요청(기본 curl)을 406 으로 거절한다 */ } catch (e: any) { try { fs.unlinkSync(f); } catch { /* 없음 */ } console.warn('OSM 요청 실패:', String(e.stderr ?? e).slice(0, 160)); return null; } }
   let j: any; try { j = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { fs.unlinkSync(f); return null; }
   const streets: Street[] = [], walkable: { c: LL[]; w: number }[] = [];
   for (const el of j.elements ?? []) { if (el.type !== 'way' || !el.geometry) continue; const c: LL[] = el.geometry.map((g: any) => [+g.lon.toFixed(6), +g.lat.toFixed(6)] as LL), t = el.tags ?? {};
