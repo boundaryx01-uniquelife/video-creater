@@ -15,14 +15,14 @@ const MAX_SIDE = 2000, THUMB_SIDE = 320;
 const hex2 = (n: number) => Math.round(n).toString(16).padStart(2, '0');
 
 /** "2026:05:03 09:00:00" → "2026-05-03T09:00:00" (현지 벽시계 시각, 시간대 변환 없음) */
-function wallTime(v: unknown): string | undefined {
+export function wallTime(v: unknown): string | undefined {
   if (v instanceof Date && !isNaN(+v)) return v.toISOString().slice(0, 19);
   const m = /^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(v ?? ''));
   if (!m || m[1] === '0000') return undefined;
   return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`;
 }
 
-function pixelStats(rgb: Buffer, g9: Buffer) {
+export function pixelStats(rgb: Buffer, g9: Buffer) {
   const N = 96 * 96, luma = new Float32Array(N), buckets = new Map<number, { n: number; r: number; g: number; b: number }>();
   let sum = 0, sat = 0;
   for (let i = 0; i < N; i++) {

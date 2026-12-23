@@ -68,6 +68,8 @@ CHROME_BIN=<chrome> MEDIA_DIR=<작업 폴더> PROPS_FILE=<작업 폴더>/travel-
   node scripts/render.mjs video travel-video-sample travel.mp4
 ```
 
+사진이 수백 장 이상이면 먼저 [여행 사진 분류기](docs/sort-photos.md)(`npm run sort:photos`)로 계획표의 정차지별로 나누고 골라 `trip.json`을 만든 뒤 `--trip`으로 넣는다.
+
 빌드 단계가 하는 일:
 
 1. 사진 GPS·촬영 시각 → 정차지(머문 곳) 추출, 이동 중 사진 제외, 가까운 도시 이름 추정(오프라인)
