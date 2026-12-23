@@ -353,6 +353,12 @@ async function exportTrip() {
   const made = readJson<Made>(path.join(work, 'picks', '.made.json'), {}), media = path.join(work, 'media');
   fs.rmSync(media, { recursive: true, force: true }); fs.mkdirSync(media, { recursive: true }); // 매번 새로 만든다(원본이 바뀌었을 수 있음)
   const stops: Stop[] = [], planIdx: number[] = [], warn: string[] = [], subs: string[] = [], needed: PlanStop[] = [];
+  // 그림 파일 찾기: 대소문자, 확장자가 두 번 붙은 이름(d4-flight.png.png), 내려받기 번호(d4-flight (1).png)도 받아 준다
+  const sdir0 = path.join(work, 'substitutes'), subFiles = fs.existsSync(sdir0) ? fs.readdirSync(sdir0).filter((f) => /\.(png|jpe?g|webp)$/i.test(f)) : [], usedSub = new Set<string>();
+  const subFor = (key: string) => {
+    const k = safe(key).toLowerCase(), f = subFiles.find((x) => { const b = x.toLowerCase().replace(/(\.(png|jpe?g|webp))+$/i, '').replace(/\s*\(\d+\)$/, ''); return b === k; });
+    if (f) { usedSub.add(f); return path.join(sdir0, f); }
+  };
   /** 영상용 사본(긴 변 2000px). picks 폴더 사본이 있으면 그것을, 없으면 원본을 쓴다. 메타데이터(위치 포함)는 기본으로 빠진다 */
   const mediaOf = async (r: Rec, key: string) => {
     const src = `media/tr_${tid(r.id)}.jpg`, f = made[key]?.[r.id], copy = f ? path.join(work, 'picks', safe(key), f) : undefined;
@@ -369,7 +375,7 @@ async function exportTrip() {
     if (lat == null || lon == null) { warn.push(`${s.key}: 좌표가 없어 뺌 (plan.json 에 lat·lon 을 넣으세요)`); if (!rs.length) needed.push({ ...s, noCoord: true } as any); continue; }
     if (!rs.length) {
       // 사진이 없는 곳: work\substitutes\<정차지>.png(.jpg) 그림이 있으면 그 그림을 '그림' 표시와 함께 한 장 넣는다
-      const sub = ['png', 'jpg', 'jpeg', 'webp'].map((e) => path.join(work, 'substitutes', `${safe(s.key)}.${e}`)).find((f) => fs.existsSync(f));
+      const sub = subFor(s.key);
       if (sub) {
         const src = `media/sub_${safe(s.key)}.jpg`, img = sharp(fs.readFileSync(sub), { failOn: 'none' }).rotate().flatten({ background: '#ffffff' }).resize(2000, 2000, { fit: 'inside', withoutEnlargement: true }); // 투명 PNG는 흰 바탕
         const meta = await img.clone().jpeg({ quality: 88 }).toFile(path.join(work, src)), at = `${s.date}T${s.from ?? s.to ?? '12:00'}`;
@@ -438,6 +444,8 @@ async function exportTrip() {
   const sdir = path.join(work, 'substitutes'); fs.mkdirSync(sdir, { recursive: true });
   fs.writeFileSync(path.join(sdir, 'needed.json'), JSON.stringify(needed.map((s: any) => ({ key: safe(s.key), file: `${safe(s.key)}.png`, name: s.name, date: s.date, from: s.from, note: s.note, lat: s.lat, lon: s.lon, ...(s.noCoord ? { 좌표: '없음: plan.json 에 lat·lon 을 넣어야 그림과 함께 지도에 나옵니다' } : {}) })), null, 1));
   if (subs.length) console.log(`그림 카드 ${subs.length}곳: ${subs.join(', ')}`);
+  const unused = subFiles.filter((f) => !usedSub.has(f));
+  if (unused.length) console.log(`[주의] 쓰지 않은 그림 파일: ${unused.join(', ')} (파일 이름이 needed.json 의 file 과 같아야 합니다. 사진이 있는 곳의 그림은 쓰지 않습니다)`);
   if (needed.length) console.log(`사진도 그림도 없는 곳 ${needed.length}곳 → ${path.join(sdir, 'needed.json')} (그림을 ${path.join(sdir, "<key>.png")} 로 넣고 export 를 다시 돌리면 들어갑니다)`);
 }
 
