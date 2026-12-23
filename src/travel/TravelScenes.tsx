@@ -5,7 +5,7 @@ import type { LL, Leg, TravelProps } from './types.ts';
 import { MODE_COLOR, MODE_LABEL, pointAt, slerp, RAD } from './geo.ts';
 import { ModeIcon, TravelMap, MapLabel, useTravelAssets } from './TravelMap';
 type Assets = NonNullable<ReturnType<typeof useTravelAssets>>;
-import { FONT_UI, TNUM, clamp, easeInOut, easeOut, fitFont, lerp, prog } from '../lib/common';
+import { FONT_UI, Photo, TNUM, clamp, easeInOut, easeOut, fitFont, lerp, prog } from '../lib/common';
 import { useLayout, wrapTitle } from '../lib/layout';
 
 const fmtMin = (m: number) => { const h = Math.floor(m / 60), mm = Math.round(m % 60); return h ? `${h}시간 ${String(mm).padStart(2, '0')}분` : `${mm}분`; };
@@ -122,8 +122,30 @@ export const TravelLeg: React.FC<{ p: TravelProps; legs: Leg[]; assets: Assets; 
         <div style={{ display: 'flex', gap: 8 }}>{legs.map((x, k) => (<div key={k} style={{ flex: 1 }}><div style={{ height: 10, background: 'rgba(255,255,255,.22)', overflow: 'hidden' }}><div style={{ width: `${(k < i ? 1 : k === i ? u : 0) * 100}%`, height: '100%', background: MODE_COLOR[x.mode] }} /></div><div style={{ marginTop: 10 }}><ModeIcon mode={x.mode} size={26} color={k === i ? MODE_COLOR[x.mode] : 'rgba(255,255,255,.55)'} /></div></div>))}</div>
       </div>
       </>)}
+      <TransitPhotos p={p} i={i} f={f} dur={dur} />
       <div style={{ position: 'absolute', inset: 0, background: c.light, transform: `translateX(${(wipe - 1) * 100}%)` }} />
     </AbsoluteFill>
+  );
+};
+
+/** 이동 중 사진: 지도 위 이동 표시가 그 사진을 찍은 곳을 지날 때부터 한 장씩 약 1.6초 보여 준다(겹치지 않게 뒤로 민다) */
+const SLOT = 48, FADE = 8;
+const TransitPhotos: React.FC<{ p: TravelProps; i: number; f: number; dur: number }> = ({ p, i, f, dur }) => {
+  const { W, H, PAD, portrait } = useLayout(); const list = (p.transit?.[i]?.photos ?? []).slice(0, 3);
+  if (!list.length) return null;
+  const uAt = (fr: number) => prog(fr, 14, dur - 42, easeInOut); // TravelLeg 의 진행률과 같은 식
+  const cross = (u: number) => { let lo = 14, hi = dur - 28; for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2; if (uAt(m) < u) lo = m; else hi = m; } return hi; };
+  const start: number[] = []; let free = 16;
+  for (const ph of list) { const s0 = Math.max(free, cross(clamp(ph.u ?? ph.f, 0.05, 0.9)) - 10); start.push(s0); free = s0 + SLOT; }
+  const over = free - (dur - 30); if (over > 0) for (let k = 0; k < start.length; k++) start[k] = Math.max(16 + k * SLOT, start[k] - over); // 끝을 넘으면 앞으로 당긴다
+  const k = start.findIndex((s0) => f >= s0 && f < s0 + SLOT); if (k < 0) return null;
+  const t = f - start[k], o = Math.min(1, t / FADE, (SLOT - t) / FADE), ph = list[k];
+  const w = portrait ? W * 0.46 : W * 0.22, h = w / clamp(ph.aspect, 0.6, 1.8);
+  return (
+    <div style={{ position: 'absolute', right: PAD, top: portrait ? H * 0.55 : H * 0.2, width: w, padding: 12, paddingBottom: 46, background: '#fbf8f1', boxShadow: '0 18px 40px rgba(0,0,0,.35)', opacity: o, transform: `rotate(${k % 2 ? 2.5 : -2.5}deg) translateY(${(1 - o) * 24}px)` }}>
+      <div style={{ width: '100%', height: h, overflow: 'hidden', background: '#000' }}><Photo src={ph.src} /></div>
+      <div style={{ position: 'absolute', left: 14, bottom: 10, fontSize: portrait ? 26 : 20, fontWeight: 800, color: '#0f2a35', ...TNUM }}>{ph.time} · 이동 중</div>
+    </div>
   );
 };
 

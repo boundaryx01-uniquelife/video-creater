@@ -9,10 +9,10 @@ import { normalize, groupBursts } from '../../src/analysis/analyze.ts';
 import type { RawPhoto, Photo } from '../../src/analysis/types.ts';
 import type { PhotoSpec } from '../../src/analysis/videoData.ts';
 import { travelFromPhotos } from '../../src/travel/fromPhotos.ts';
-import { buildLegs, km } from '../../src/travel/geo.ts';
+import { buildLegs, cumulative, km } from '../../src/travel/geo.ts';
 import { autoMode } from '../../src/travel/edit.ts';
-import type { LL, Leg, TravelProps, Texture } from '../../src/travel/types.ts';
-import { bboxOf, expand, neStatus, places, BBox } from './ne.ts';
+import type { LL, Leg, Mode, TravelProps, Texture } from '../../src/travel/types.ts';
+import { bboxOf, expand, lines, neStatus, places, BBox } from './ne.ts';
 import { route } from './routing.ts';
 import { extras } from './mapdata.ts';
 import { makeTexture, terrainStats } from './terrain.ts';
@@ -100,6 +100,81 @@ function refineModes(props: TravelProps, cruise: number[], c: Ctx) {
     if (v > l.speed * 1.15 && props.modeOverride?.[l.a] == null) { const m = autoMode(props, l.a, cruise);
       if (m !== l.mode) { props.modeOverride = { ...(props.modeOverride ?? {}), [l.a]: m }; c.log.push(`구간 ${l.a + 1} 이동수단 보정: ${l.mode} → ${m} (평균 ${Math.round(l.speed)}km/h, 이동 중 사진 기준 순항 ${v}km/h)`); } } }
 }
+/** 점에서 선(경위도 목록)까지의 대략 거리(km): 꼭짓점과 선분 투영 중 가까운 값 */
+function distToLines(p: LL, ls: LL[][]): number {
+  let best = Infinity; const kx = Math.cos((p[1] * Math.PI) / 180) * 111.32, ky = 110.57;
+  for (const l of ls) for (let i = 1; i < l.length; i++) {
+    const ax = (l[i - 1][0] - p[0]) * kx, ay = (l[i - 1][1] - p[1]) * ky, bx = (l[i][0] - p[0]) * kx, by = (l[i][1] - p[1]) * ky;
+    const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / Math.max(1e-12, dx * dx + dy * dy)));
+    best = Math.min(best, Math.hypot(ax + dx * t, ay + dy * t));
+  }
+  return best;
+}
+/**
+ * 이동 중 사진(props.transit)의 시각·위치로 구간의 실제 이동수단을 정한다. 사진 근거가 계획표(modeOverride)보다 앞선다.
+ *   근거는 '빠른 구간'이 두 번 이상이거나, 한 번이라도 1km·5분 넘게 이어진 경우만 믿는다(GPS 튐·비행기 모드 뒤 늦은 위치 방지).
+ *   200km/h 초과 → 비행, 12km/h 이상 → 탈것(종류는 계획표 값, 없으면 철도 0.4km 안일 때 기차·지하철, 아니면 차).
+ *   느린 근거로는 계획표에 이동수단이 없거나 도보일 때만 도보로 정한다(지하철은 땅속에서 GPS가 없고 기다린 시간이 섞여 느리게 보인다).
+ *   계획표가 비행이면 150km 넘는 구간은 그대로 둔다. --overrides 로 정한 구간은 건드리지 않는다.
+ */
+function transitModes(props: TravelProps, c: Ctx, fixed: Set<number>) {
+  if (!props.transit) return;
+  for (const [k, t] of Object.entries(props.transit)) {
+    const i = +k, a = props.stops[i], b = props.stops[i + 1]; if (!a || !b || !t.pts.length || fixed.has(i)) continue;
+    // 앞뒤 정차지는 시각이 맞을 때만 잇는다(정차지 시각은 사진·계획표 추정이라 이동 중 사진보다 늦거나 빠를 수 있다)
+    const pts = [...t.pts].sort((x, y) => x[2] - y[2]);
+    const seq: [number, number, number][] = [...(t.t0 <= pts[0][2] ? [[a.lon, a.lat, t.t0] as [number, number, number]] : []), ...pts, ...(t.t1 >= pts[pts.length - 1][2] ? [[b.lon, b.lat, t.t1] as [number, number, number]] : [])];
+    let vmax = 0, slow = true, total = 0; const fast: { v: number; d: number; dt: number }[] = [];
+    for (let j = 1; j < seq.length; j++) {
+      const d = km([seq[j - 1][0], seq[j - 1][1]], [seq[j][0], seq[j][1]]), dt = seq[j][2] - seq[j - 1][2]; total += d;
+      if (dt < 3 || d < 0.2) continue; // GPS 흔들림·같은 곳에서 여러 장
+      const v = d / (dt / 60); if (v >= 7) slow = false; if (v >= 12) fast.push({ v, d, dt });
+    }
+    const solid = (min: number, d: number, dt: number) => { const f = fast.filter((x) => x.v > min); return f.length >= 2 || f.some((x) => x.d >= d && x.dt >= dt); };
+    vmax = Math.max(0, ...fast.map((x) => x.v));
+    const plan = props.modeOverride?.[i], straight = km([a.lon, a.lat], [b.lon, b.lat]);
+    let m: Mode | undefined, why = '';
+    if (plan === 'plane' && straight > 150) { c.log.push(`구간 ${i + 1}: 계획표가 비행이고 ${Math.round(straight)}km라 그대로 둠`); continue; }
+    if (vmax > 200 && solid(200, 50, 10)) { m = 'plane'; why = `최고 ${Math.round(vmax)}km/h`; }
+    else if (vmax >= 12 && solid(12, 1, 5)) {
+      const box = expand(bboxOf(seq.map((q) => [q[0], q[1]] as LL)), 0.02), rails = lines('ne_10m_railroads', box).map((l) => l.c);
+      const onRail = t.pts.filter((q) => distToLines([q[0], q[1]], rails) <= 0.4).length / t.pts.length;
+      // 탈것 종류는 계획표(앱에 적힌 이동 방법)를 믿는다. 도시에서는 도로와 철도가 나란해 위치만으로 가르기 어렵다
+      m = plan === 'train' || plan === 'car' || plan === 'ship' || plan === 'bike' ? plan : onRail >= 0.6 ? 'train' : 'car';
+      why = `최고 ${Math.round(vmax)}km/h, 철도 위 ${Math.round(onRail * 100)}%`;
+    } else if (slow && total <= 6 && (!plan || plan === 'walk')) { m = 'walk'; why = `모두 7km/h 미만, ${total.toFixed(1)}km`; }
+    if (!m) { c.log.push(`구간 ${i + 1} 이동 중 사진 ${t.pts.length}곳: 판단 근거가 부족해 계획표(${plan ?? '자동'}) 유지`); continue; }
+    if (m !== plan) props.modeOverride = { ...(props.modeOverride ?? {}), [i]: m };
+    c.log.push(`구간 ${i + 1} (${a.name} → ${b.name}) 이동수단: 사진 ${t.pts.length}곳 기준 ${m}${plan && plan !== m ? ` (계획표 ${plan})` : ''} — ${why}`);
+  }
+}
+/** 이동 중 사진 위치를 지나가는 경로. 도로·철도 구간은 점 사이를 데이터로 잇고, 안 되면 직선으로 잇는다 */
+function viaPath(A: LL, B: LL, raw: LL[], mode: Mode): { path: LL[]; routed: boolean; used: number } {
+  // 두 정차지 사이 길에서 많이 벗어난 점(다른 폰 시계, 잘못 잡힌 위치)은 빼고, 시각 대신 A→B 방향으로 얼마나 갔는지 순서로 잇는다
+  const ab = km(A, B), lim = Math.max(1, ab * 0.5), kx = Math.cos((A[1] * Math.PI) / 180);
+  const proj = (p: LL) => { const dx = (B[0] - A[0]) * kx, dy = B[1] - A[1], L = dx * dx + dy * dy || 1; return (((p[0] - A[0]) * kx) * dx + (p[1] - A[1]) * dy) / L; };
+  const pts = raw.filter((p) => km(A, p) + km(p, B) - ab <= lim).sort((p, q) => proj(p) - proj(q));
+  const seq = [A, ...pts, B], out: LL[] = [A]; let routed = false;
+  const kind = mode === 'car' || mode === 'bike' ? 'road' : mode === 'train' ? 'rail' : null;
+  for (let j = 1; j < seq.length; j++) {
+    const r = kind && km(seq[j - 1], seq[j]) > 0.5 ? route(seq[j - 1], seq[j], kind) : null;
+    if (r) { out.push(...r.path.slice(1)); routed = true; } else out.push(seq[j]);
+  }
+  return { path: out, routed: routed || mode === 'walk', used: pts.length };
+}
+/** 이동 중 사진이 경로의 어디쯤인지(0~1): 위치가 있으면 경로에서 가장 가까운 점, 없으면 찍은 시각 비율 */
+function placeTransitPhotos(props: TravelProps, legs: Leg[]) {
+  if (!props.transit) return;
+  for (const [k, t] of Object.entries(props.transit)) {
+    const l = legs[+k]; if (!l) continue; const tot = l.cum[l.cum.length - 1] || 1;
+    for (const ph of t.photos) {
+      if (ph.lat == null || ph.lon == null) { ph.u = ph.f; continue; }
+      let bi = 0, bd = Infinity; l.path.forEach((q, j) => { const d = km(q, [ph.lon!, ph.lat!]); if (d < bd) { bd = d; bi = j; } });
+      ph.u = +(l.cum[bi] / tot).toFixed(3);
+    }
+    t.photos.sort((a, b) => (a.u ?? a.f) - (b.u ?? b.f));
+  }
+}
 type OldLeg = Omit<Leg, 'cum'>;
 const near = (p: LL, q: LL) => Math.abs(p[0] - q[0]) < 3e-4 && Math.abs(p[1] - q[1]) < 3e-4;
 
@@ -109,6 +184,16 @@ async function routeLegs(props: TravelProps, c: Ctx, reuse?: OldLeg[]): Promise<
   for (const l of legs) {
     const A: LL = [props.stops[l.a].lon, props.stops[l.a].lat], B: LL = [props.stops[l.b].lon, props.stops[l.b].lat];
     stage(c, 'routes', `구간 ${l.a + 1}/${legs.length} 경로 탐색 (${props.stops[l.a].name} → ${props.stops[l.b].name})`, l.a / total);
+    const via = props.transit?.[l.a]?.pts.map((q) => [q[0], q[1]] as LL) ?? [];
+    if (via.length && l.mode !== 'plane') {
+      const r = viaPath(A, B, via, l.mode);
+      if (r.used) {
+        l.path = r.path; l.cum = cumulative(r.path); l.km = l.cum[l.cum.length - 1]; l.speed = l.km / (l.min / 60); l.routed = r.routed;
+        c.log.push(`구간 ${l.a + 1}: ${props.stops[l.a].name} → ${props.stops[l.b].name} | ${l.mode} ${l.km.toFixed(1)}km ${Math.round(l.min)}분 | 이동 중 사진 ${r.used}곳을 지나는 경로${r.routed ? '' : ' (직선 연결)'}`);
+        if (!r.routed && (l.mode === 'car' || l.mode === 'train')) warn(c, 'route-fallback', `구간 ${l.a + 1} (${props.stops[l.a].name} → ${props.stops[l.b].name}): 이동 중 사진 위치를 ${l.mode === 'car' ? '도로' : '철도'} 데이터로 잇지 못해 직선으로 이었습니다.`);
+        continue;
+      }
+    }
     const old = reuse?.find((x) => x.mode === l.mode && x.path?.length > 1 && near(x.path[0], A) && near(x.path[x.path.length - 1], B));
     if (old) { l.path = old.path; l.km = old.km; l.speed = l.km / (l.min / 60); l.routed = old.routed; c.log.push(`구간 ${l.a + 1}: ${props.stops[l.a].name} → ${props.stops[l.b].name} | ${l.mode} ${l.km.toFixed(1)}km ${Math.round(l.min)}분 ${Math.round(l.speed)}km/h | 이전 경로 재사용`);
       if (!l.routed && (l.mode === 'car' || l.mode === 'train')) warn(c, 'route-fallback', `구간 ${l.a + 1} (${props.stops[l.a].name} → ${props.stops[l.b].name}): ${l.mode === 'car' ? '도로' : '철도'} 데이터에서 이어지는 경로를 찾지 못해 곡선으로 표시합니다. 이동수단을 바꿔 보거나 그대로 사용하세요.`);
@@ -176,6 +261,8 @@ async function layers(props: TravelProps, legs: Leg[], streets: Street[], c: Ctx
 
 async function finish(props: TravelProps, c: Ctx, reuse?: OldLeg[], prevAssets?: TravelProps['assets']) {
   const { legs, streets } = await routeLegs(props, c, reuse);
+  for (const l of legs) l.cum = cumulative(l.path);
+  placeTransitPhotos(props, legs);
   props.legs = legs.map(({ cum, ...l }) => l);
   await layers(props, legs, streets, c, prevAssets);
   const f = path.join(path.resolve(c.o.out), 'travel-props.json'); fs.writeFileSync(f, JSON.stringify(props));
@@ -192,6 +279,7 @@ export async function buildTravel(input: BuildInput, o: PipelineOpts): Promise<B
   if ('trip' in input) { props = input.trip; summary = { photos: 0, failed: 0, withGps: 0, noGps: 0, noTime: 0, transit: 0, attached: 0, stops: props.stops.length, fineRadius: false }; candidates = props.stops.map((s) => s.photos); }
   else { const r = stopsFromRaw(input.raw, input.srcOf, c, input.failed ?? 0); ({ props, cruise, candidates, summary } = r); }
   if (o.overrides) applyOverrides(props, o.overrides);
+  transitModes(props, c, new Set(Object.keys(o.overrides?.modes ?? {}).map(Number)));
   refineModes(props, cruise, c);
   await finish(props, c);
   stage(c, 'done', '완료', 1);

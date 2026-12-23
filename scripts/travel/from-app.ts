@@ -13,7 +13,7 @@ type AppPlace = { ko: string; coord?: [number, number]; coordApprox?: boolean };
 type AppItem = {
   id: string; title: string; time: AppTime; place?: AppPlace | 'hotel'; transit?: { mode: string };
   plan?: 'A' | 'B'; optional?: boolean; completed?: boolean; skipped?: boolean; onlyIfNotDone?: string;
-  lunch?: string; afterOnsen?: string; trimKey?: string;
+  lunch?: string; afterOnsen?: string; trimKey?: string; kidScore?: number;
 };
 type AppDay = { day: number; date: string; weekday: string; title: string; items: AppItem[] };
 type Flight = { date: string; depAirport: string; depTime: string; depTz: string; arrAirport: string; arrTime: string; arrTz: string };
@@ -92,7 +92,7 @@ const cleanTitle = (t: string) => t.replace(/^완료\s*:\s*/, '').replace(/\s*\(
 
 type Group = {
   key: string; date: string; name: string; sub: string; coord?: [number, number]; approx?: boolean; from?: string; to?: string; tz?: string;
-  inMode?: Mode; outMode?: Mode; done: boolean; flight?: boolean; airport?: boolean;
+  inMode?: Mode; outMode?: Mode; done: boolean; flight?: boolean; airport?: boolean; score?: number;
 };
 
 export type FromAppResult = { plan: Plan; notes: string[] };
@@ -131,7 +131,7 @@ export function planFromApp(app: AppData, keep?: Plan): FromAppResult {
       }
       const same = prev && prev.date === d.date && !prev.flight && (prev.name === name || (prev.coord && coord && km(prev.coord, coord) <= 0.15));
       if (same) {
-        prev.done ||= !!it.completed;
+        prev.done ||= !!it.completed; if (it.kidScore != null) prev.score = Math.max(prev.score ?? 0, it.kidScore);
         if (tm.from && !prev.from) prev.from = tm.from;
         if (tm.to) prev.to = tm.to; else if (tm.from && prev.to && toMin(tm.from) > toMin(prev.to)) prev.to = undefined;
         if (!prev.coord && coord) { prev.coord = coord; prev.approx = approx; }
@@ -140,7 +140,7 @@ export function planFromApp(app: AppData, keep?: Plan): FromAppResult {
       if (prev && prev.date === d.date && !prev.to && tm.from) prev.to = tm.from;
       // 바로 앞 정차지와 300m 안인데 이동수단이 적혀 있으면, 그 이동은 여기서 '떠나는' 방법이다(예: 역 ATM에 들른 뒤 지하철)
       const leaving = !!own && !/→/.test(it.title) && !!prev?.coord && !!coord && km(prev.coord!, coord) < 0.3;
-      groups.push({ key: it.id, date: d.date, name, sub: dayLabel(d), coord, approx, from: tm.from, to: tm.to, inMode: leaving ? undefined : pendingMode, outMode: leaving ? own : undefined, done: !!it.completed });
+      groups.push({ key: it.id, date: d.date, name, sub: dayLabel(d), coord, approx, from: tm.from, to: tm.to, inMode: leaving ? undefined : pendingMode, outMode: leaving ? own : undefined, done: !!it.completed, ...(it.kidScore != null ? { score: it.kidScore } : {}) });
       pendingMode = undefined;
     }
   }
@@ -195,6 +195,7 @@ export function planFromApp(app: AppData, keep?: Plan): FromAppResult {
     const m = g.outMode ?? next?.inMode;
     if (m) st.mode = m;
     else if (next && st.lat != null && next.coord && next.date === g.date && km([st.lat, st.lon!], next.coord) > 1.5) st.mode = 'train';
+    if (g.score != null) st.note = `맛 점수 ${g.score}점`; // 앱에 남긴 기록(사진이 없는 곳의 그림 카드 자막에 쓴다)
     st.auto = auto;
     if (!g.done) notes.push(`${g.key} (${g.name}): 앱에 다녀왔다는 표시가 없지만 일정에 있어 넣었습니다`);
     if (st.lat == null) notes.push(`${g.key} (${g.name}): 좌표가 없어 사진 위치로 정합니다. 사진이 없으면 영상에서 빠집니다 (앱 일정에 coord 를 넣으면 늘 나옵니다)`);

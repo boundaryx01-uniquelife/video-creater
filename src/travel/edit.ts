@@ -47,7 +47,7 @@ export function deleteStop(d: TravelDoc, i: number): TravelDoc {
   if (i === 0) { drop = [0]; from = 1; cruise.splice(0, 1); } else if (i === n - 1) { drop = [n - 2]; from = n; cruise.splice(n - 2, 1); }
   else { drop = [i - 1, i]; from = i + 1; cruise.splice(i - 1, 2, Math.max(d.cruise[i - 1] ?? 0, d.cruise[i] ?? 0)); }
   const mo = shiftModes(d.props.modeOverride, drop, from, i === 0 || i === n - 1 ? (i === 0 ? -1 : 0) : -1);
-  const r = patch(d, { stops: d.props.stops.filter((_, k) => k !== i), modeOverride: mo, legs: undefined }, { cands: d.cands.filter((_, k) => k !== i), cruise });
+  const r = patch(d, { stops: d.props.stops.filter((_, k) => k !== i), modeOverride: mo, legs: undefined, transit: undefined }, { cands: d.cands.filter((_, k) => k !== i), cruise }); // 구간 번호가 바뀌면 이동 중 사진(transit)은 맞지 않으니 뺀다
   return refreshSub(r, d.props);
 }
 /** 정차지 i 와 i+1 을 하나로 합친다(위치는 사진 수 가중 평균, 시간은 처음~끝, 이름은 사진이 더 많은 쪽) */
@@ -59,7 +59,7 @@ export function mergeStops(d: TravelDoc, i: number): TravelDoc {
   const cruise = [...d.cruise]; cruise.splice(i, 1);
   const cands = [...d.cands]; cands.splice(i, 2, [...(d.cands[i] ?? []), ...(d.cands[i + 1] ?? [])].filter((p, k, arr) => arr.findIndex((q) => q.src === p.src) === k).sort((x, y) => (x.ts ?? 0) - (y.ts ?? 0)));
   const stops = [...S]; stops.splice(i, 2, m);
-  const r = patch(d, { stops, modeOverride: shiftModes(d.props.modeOverride, [i], i + 1, -1), legs: undefined }, { cands, cruise });
+  const r = patch(d, { stops, modeOverride: shiftModes(d.props.modeOverride, [i], i + 1, -1), legs: undefined, transit: undefined }, { cands, cruise });
   return refreshSub(r, d.props);
 }
 /** 정차지의 영상용 사진 선택 상태 */

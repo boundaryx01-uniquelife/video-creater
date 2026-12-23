@@ -25,6 +25,6 @@ export type TScene = { type: 'intro' | 'leg' | 'card' | 'flow' | 'outro'; from: 
 export function planTravel(p: TravelProps, legs: Leg[]): { scenes: TScene[]; total: number } {
   const sc: TScene[] = []; let f = 0; const add = (type: TScene['type'], dur: number, i?: number) => { sc.push({ type, from: f, dur, i }); f += dur; };
   add('intro', T_INTRO);
-  legs.forEach((l, i) => { add('leg', MODE_DUR[l.mode], i); if (passOnly(p, legs, i)) { add('card', T_PASS, i); return; } add('card', T_CARD, i); add('flow', planFlow(stopChapter(p, legs, i, f)).total, i); });
+  legs.forEach((l, i) => { add('leg', MODE_DUR[l.mode] + 48 * Math.min(3, p.transit?.[i]?.photos.length ?? 0), i); /* 이동 중 사진 1장마다 지도 장면을 늘린다(TravelScenes SLOT) */ if (passOnly(p, legs, i)) { add('card', T_PASS, i); return; } add('card', T_CARD, i); add('flow', planFlow(stopChapter(p, legs, i, f)).total, i); });
   add('outro', T_OUTRO); return { scenes: sc, total: f };
 }

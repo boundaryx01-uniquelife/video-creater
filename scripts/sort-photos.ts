@@ -27,6 +27,7 @@ export type PlanStop = {
   tz?: string;                         // IANA 시간대. 없으면 plan.tz
   mode?: Mode;                         // 다음 정차지까지 이동수단
   auto?: { name: string; radiusKm?: number; lat?: number; lon?: number }; // plan --app 이 만든 값(다시 만들 때 사람이 고친 값만 유지하려고 남김)
+  note?: string;                       // 앱에 남긴 기록(예: 맛 점수). 그림 카드 자막에 쓴다
 };
 export type Plan = { title: string; sub?: string; range?: string; kicker?: string; tz: string; colors?: Partial<TravelProps['colors']>; stops: PlanStop[] };
 
@@ -41,7 +42,7 @@ type Rec = {
   brightness: number; saturation: number; sharpness: number; dhash: string; hex: string;
   // 계산값
   utc?: number; wall?: number; offsetSrc?: 'exif' | 'option' | 'assumed' | 'stop';
-  stop?: string; how?: 'gps' | 'time' | 'near-time' | 'other'; score?: number; group?: number; rep?: boolean; reject?: string;
+  stop?: string; how?: 'gps' | 'time' | 'near-time' | 'transit' | 'other'; score?: number; group?: number; rep?: boolean; reject?: string;
 };
 const INDEX_VERSION = 2;
 
@@ -155,7 +156,32 @@ export function assign(recs: Rec[], plan: Plan) {
     }
     r.stop = `${fmt(toWall(r.utc, plan.tz)).slice(0, 10)}-기타`; r.how = 'other';
   }
+  // 어느 정차지에도 맞지 않은 사진 중, 두 정차지 사이(앞 정차지 시작 ~ 다음 정차지 끝)에 찍은 것은 그 구간의 이동 중 사진으로 본다
+  // 같은 날의 이웃한 두 정차지 사이만 본다(밤사이·숙소 사진은 기타로 남는다). 위치가 있으면 두 정차지 사이 길에서 많이 벗어나지 않아야 하고
+  // (돌아가는 거리 ≤ 1km 또는 두 정차지 거리의 절반), 그중 가장 덜 돌아가는 구간. 위치가 없으면 경계 시각 앞뒤 1시간 안에서 가장 가까운 구간
+  for (const r of recs) {
+    if (r.how !== 'other') continue;
+    let best = -1, bs = Infinity; const u = r.utc!, hasGps = r.lat != null;
+    for (let i = 0; i + 1 < ws.length; i++) {
+      const a = ws[i], b = ws[i + 1];
+      if (a.s.date !== b.s.date || u < a.t0 || u > b.t1) continue;
+      if (hasGps) {
+        if (a.s.lat == null || b.s.lat == null) continue;
+        const ab = km({ lat: a.s.lat, lon: a.s.lon! }, { lat: b.s.lat, lon: b.s.lon! }), detour = dist(r, a) + dist(r, b) - ab;
+        if (detour > Math.max(1, ab * 0.5)) continue;
+        if (detour < bs) { bs = detour; best = i; }
+      } else {
+        const gap = Math.abs(u - b.t0); if (gap > 60) continue;
+        if (gap < bs) { bs = gap; best = i; }
+      }
+    }
+    if (best >= 0) { r.stop = transitKey(ws[best].s.key); r.how = 'transit'; }
+  }
 }
+/** 정차지 key 다음 구간(다음 정차지까지)의 이동 중 사진 묶음 이름 */
+export const transitKey = (k: string) => `${k}~이동`;
+/** 정차지와 그 다음 이동 구간을 일정 순서대로 */
+const stopKeys = (plan: Plan) => plan.stops.flatMap((s) => [s.key, transitKey(s.key)]);
 
 /* ---------- 3. 화질·연사 정리 + 추천 컷 ---------- */
 export function rank(recs: Rec[], perStop: number) {
@@ -180,7 +206,7 @@ export function rank(recs: Rec[], perStop: number) {
     }
     g += ps.length;
     if (k.endsWith('-기타')) continue;
-    auto[k] = spread(ps.filter((p) => byId.get(p.id)!.rep && !byId.get(p.id)!.reject), perStop).map((p) => p.id);
+    auto[k] = spread(ps.filter((p) => byId.get(p.id)!.rep && !byId.get(p.id)!.reject), k.endsWith('~이동') ? Math.min(2, perStop) : perStop).map((p) => p.id); // 이동 중 사진은 구간마다 2장(영상에는 구간당 최대 3장)
   }
   return auto;
 }
@@ -226,8 +252,8 @@ const esc = (s: string) => s.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt
 async function sheets(recs: Rec[], plan: Plan, picks: Record<string, number[]>, work: string) {
   const dir = path.join(work, 'sheets'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
   const map: Record<string, { stop: string; n: number; id: number; file: string; time: string; pick: boolean }[]> = {};
-  const order = [...plan.stops.map((s) => s.key), ...new Set(recs.filter((r) => r.stop?.endsWith('-기타')).map((r) => r.stop!))];
-  const tzOf = (k: string) => plan.stops.find((s) => s.key === k)?.tz ?? plan.tz;
+  const order = [...stopKeys(plan), ...new Set(recs.filter((r) => r.stop?.endsWith('-기타')).map((r) => r.stop!))];
+  const tzOf = (k: string) => plan.stops.find((s) => s.key === k || transitKey(s.key) === k)?.tz ?? plan.tz;
   for (const k of order) {
     const pool = recs.filter((r) => r.stop === k && r.rep && !r.reject).sort((a, b) => a.utc! - b.utc!);
     for (let s = 0; s * PER < pool.length; s++) {
@@ -286,10 +312,10 @@ async function scan() {
   const prev = keep ? syncPicks(work) : {}, lastAuto = readJson<Record<string, number[]>>(path.join(work, 'picks', '.auto.json'), {}), picks: Record<string, number[]> = {};
   const same = (a: number[] = [], b: number[] = []) => a.length === b.length && a.every((v, i) => v === b[i]);
   let kept = 0;
-  for (const s of plan.stops) {
-    const mine = (prev[s.key] ?? []).filter((id) => byId.get(id)?.stop === s.key);
-    const edited = keep && s.key in prev && !same(prev[s.key], lastAuto[s.key]) && mine.length > 0;
-    picks[s.key] = edited ? mine : (auto[s.key] ?? []); if (edited) kept++;
+  for (const key of stopKeys(plan)) {
+    const mine = (prev[key] ?? []).filter((id) => byId.get(id)?.stop === key);
+    const edited = keep && key in prev && !same(prev[key], lastAuto[key]) && mine.length > 0;
+    const v = edited ? mine : (auto[key] ?? []); if (v.length || !key.endsWith('~이동')) picks[key] = v; if (edited) kept++;
   }
   fs.writeFileSync(idxFile, JSON.stringify({ version: INDEX_VERSION, root: photos, tz: plan.tz, photos: recs }));
   writePicks(work, picks, byId, photos);
@@ -303,9 +329,10 @@ async function scan() {
   lines.push(`기종: ${[...models].map(([m, n]) => `${m} ${n}장`).join(', ')}  (--shift "기종=분" 으로 폰별 시계를 맞출 수 있음)`);
   if (kept) lines.push(`직접 고친 정차지 ${kept}곳은 선택을 유지했습니다 (새로 추천하려면 --repick)`);
   lines.push('', '정차지 | 전체 | 위치로 | 시각으로 | 연사·중복 제외 | 흐림·노출 제외 | 시트 후보 | 고른 컷');
-  const keys = [...plan.stops.map((s) => s.key), ...new Set(recs.filter((r) => r.stop?.endsWith('-기타')).map((r) => r.stop!))];
+  const keys = [...stopKeys(plan), ...new Set(recs.filter((r) => r.stop?.endsWith('-기타')).map((r) => r.stop!))];
   for (const k of keys) {
     const ps = recs.filter((r) => r.stop === k);
+    if (k.endsWith('~이동') && !ps.length) continue;
     lines.push(`${k} | ${ps.length} | ${ps.filter((r) => r.how === 'gps').length} | ${ps.filter((r) => r.how === 'time' || r.how === 'near-time').length} | ${ps.filter((r) => !r.rep).length} | ${ps.filter((r) => r.rep && r.reject).length} | ${ps.filter((r) => r.rep && !r.reject).length} | ${picks[k]?.length ?? 0}`);
   }
   const empty = plan.stops.filter((s) => !picks[s.key]?.length).map((s) => s.key);
@@ -325,27 +352,42 @@ async function exportTrip() {
   const picks = syncPicks(work), root = arg('photos') ? path.resolve(arg('photos')!) : idx.root;
   const made = readJson<Made>(path.join(work, 'picks', '.made.json'), {}), media = path.join(work, 'media');
   fs.rmSync(media, { recursive: true, force: true }); fs.mkdirSync(media, { recursive: true }); // 매번 새로 만든다(원본이 바뀌었을 수 있음)
-  const stops: Stop[] = [], planIdx: number[] = [], warn: string[] = [];
+  const stops: Stop[] = [], planIdx: number[] = [], warn: string[] = [], subs: string[] = [], needed: PlanStop[] = [];
+  /** 영상용 사본(긴 변 2000px). picks 폴더 사본이 있으면 그것을, 없으면 원본을 쓴다. 메타데이터(위치 포함)는 기본으로 빠진다 */
+  const mediaOf = async (r: Rec, key: string) => {
+    const src = `media/tr_${tid(r.id)}.jpg`, f = made[key]?.[r.id], copy = f ? path.join(work, 'picks', safe(key), f) : undefined;
+    const abs = copy && fs.existsSync(copy) ? copy : root ? path.join(root, r.rel) : undefined;
+    if (!abs || !fs.existsSync(abs)) throw new Error(`원본을 찾을 수 없습니다: ${r.rel} (--photos <사진 폴더>를 주세요)`);
+    await sharp(fs.readFileSync(abs), { failOn: 'none' }).rotate().resize(2000, 2000, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 86 }).toFile(path.join(work, src));
+    return src;
+  };
   for (const [si, s] of plan.stops.entries()) {
     const ids = (picks[s.key] ?? []).filter((id) => byId.get(id)?.utc != null);
     const rs = ids.map((id) => byId.get(id)!).sort((a, b) => a.utc! - b.utc!), tz = s.tz ?? plan.tz;
     const gps = idx.photos.filter((r) => r.stop === s.key && r.lat != null);
     const lat = s.lat ?? (gps.length ? gps.reduce((a, r) => a + r.lat!, 0) / gps.length : undefined), lon = s.lon ?? (gps.length ? gps.reduce((a, r) => a + r.lon!, 0) / gps.length : undefined);
-    if (lat == null || lon == null) { warn.push(`${s.key}: 좌표가 없어 뺌 (plan.json 에 lat·lon 을 넣으세요)`); continue; }
+    if (lat == null || lon == null) { warn.push(`${s.key}: 좌표가 없어 뺌 (plan.json 에 lat·lon 을 넣으세요)`); if (!rs.length) needed.push({ ...s, noCoord: true } as any); continue; }
     if (!rs.length) {
-      // 사진이 없어도 일정의 정차지는 남긴다: 지도에서 지나가며 이름만 보여 준다. 바로 앞 정차지와 300m 안이면 지도에서 구분되지 않으니 뺀다
+      // 사진이 없는 곳: work\substitutes\<정차지>.png(.jpg) 그림이 있으면 그 그림을 '그림' 표시와 함께 한 장 넣는다
+      const sub = ['png', 'jpg', 'jpeg', 'webp'].map((e) => path.join(work, 'substitutes', `${safe(s.key)}.${e}`)).find((f) => fs.existsSync(f));
+      if (sub) {
+        const src = `media/sub_${safe(s.key)}.jpg`, img = sharp(fs.readFileSync(sub), { failOn: 'none' }).rotate().flatten({ background: '#ffffff' }).resize(2000, 2000, { fit: 'inside', withoutEnlargement: true }); // 투명 PNG는 흰 바탕
+        const meta = await img.clone().jpeg({ quality: 88 }).toFile(path.join(work, src)), at = `${s.date}T${s.from ?? s.to ?? '12:00'}`;
+        const line = [s.from ? `${s.from} 도착` : '', s.note ?? ''].filter(Boolean).join(' · ') || (s.caption ?? s.sub ?? '');
+        stops.push({ name: s.name, sub: s.caption ?? s.sub ?? '', lat: +lat.toFixed(5), lon: +lon.toFixed(5), arrive: at, tz,
+          photos: [{ src, aspect: +(meta.width / meta.height).toFixed(3), time: s.from ?? '', date: '', wd: '', hex: '#888888', exif: '', model: '', fy: 0.5, fx: 0.5, cap: { chip: '그림', title: s.name, sub: line } }] });
+        planIdx.push(si); subs.push(s.key); continue;
+      }
+      needed.push(s);
+      // 그림도 없으면 이름만 보여 준다. 바로 앞 정차지와 300m 안이면 지도에서 구분되지 않으니 뺀다
       const last = stops.at(-1);
-      if (last && km(last, { lat, lon }) < 0.3) { warn.push(`${s.key}: 고른 사진이 없고 앞 정차지(${last.name})와 가까워 뺌`); continue; }
+      if (last && km(last, { lat, lon }) < 0.3) { warn.push(`${s.key}: 고른 사진이 없고 앞 정차지(${last.name})와 가까워 뺌 (그림을 넣으면 나옵니다)`); continue; }
       stops.push({ name: s.name, sub: s.caption ?? s.sub ?? '', lat: +lat.toFixed(5), lon: +lon.toFixed(5), arrive: `${s.date}T${s.from ?? s.to ?? '12:00'}`, tz, photos: [] });
       planIdx.push(si); warn.push(`${s.key}: 고른 사진이 없어 이름만 나옵니다`); continue;
     }
     const specs: PhotoSpec[] = [];
     for (const [i, r] of rs.entries()) {
-      const src = `media/tr_${tid(r.id)}.jpg`, f = made[s.key]?.[r.id], copy = f ? path.join(work, 'picks', safe(s.key), f) : undefined;
-      const abs = copy && fs.existsSync(copy) ? copy : root ? path.join(root, r.rel) : undefined;
-      if (!abs || !fs.existsSync(abs)) throw new Error(`원본을 찾을 수 없습니다: ${r.rel} (--photos <사진 폴더>를 주세요)`);
-      await sharp(fs.readFileSync(abs), { failOn: 'none' }).rotate().resize(2000, 2000, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 86 }).toFile(path.join(work, src)); // 메타데이터(위치 포함)는 기본으로 빠진다
-      const time = fmt(toWall(r.utc!, tz)).slice(11, 16);
+      const src = await mediaOf(r, s.key), time = fmt(toWall(r.utc!, tz)).slice(11, 16);
       specs.push({ src, aspect: r.aspect, time, date: '', wd: '', hex: r.hex, exif: '', model: r.model ?? '', fy: 0.42, fx: 0.5, cap: { chip: time, title: i === 0 ? s.name : '', sub: i === 0 ? (s.caption ?? s.sub ?? '') : '' } });
     }
     stops.push({ name: s.name, sub: s.caption ?? s.sub ?? '', lat: +lat.toFixed(5), lon: +lon.toFixed(5), arrive: fmt(toWall(rs[0].utc!, tz)), depart: fmt(toWall(rs.at(-1)!.utc!, tz)), tz, photos: specs });
@@ -366,14 +408,37 @@ async function exportTrip() {
     if (!m && b !== a + 1 && km(stops[i], stops[i + 1]) > 1.5) m = 'train';
     if (m) modeOverride[i] = m;
   }
+  // 이동 중 사진: 구간마다 GPS 점(build:travel 이 이동수단을 판정하고 경로를 그 점들로 그린다)과 고른 사진(지도 장면에 띄운다)
+  const transit: NonNullable<TravelProps['transit']> = {};
+  const utcOf = (st: Stop, w: string) => toUtc(wallMin(w), st.tz ?? plan.tz);
+  for (let i = 0; i < stops.length - 1; i++) {
+    const keys = new Set<string>(); for (let k = planIdx[i]; k < planIdx[i + 1]; k++) keys.add(transitKey(plan.stops[k].key));
+    const t0 = utcOf(stops[i], stops[i].depart ?? stops[i].arrive), t1 = utcOf(stops[i + 1], stops[i + 1].arrive);
+    const group = idx.photos.filter((r) => r.stop && keys.has(r.stop) && r.utc != null).sort((a, b) => a.utc! - b.utc!);
+    const pts: [number, number, number][] = [];
+    for (const r of group) if (r.lat != null) { const last = pts.at(-1); if (!last || km({ lat: last[1], lon: last[0] }, r as any) >= 0.15) pts.push([r.lon!, r.lat!, Math.round(r.utc!)]); }
+    const photos: NonNullable<TravelProps['transit']>[number]['photos'] = [];
+    for (const key of keys) for (const id of picks[key] ?? []) {
+      const r = byId.get(id); if (!r || r.utc == null) continue;
+      const wall = r.exOff != null ? r.utc + r.exOff : toWall(r.utc, stops[i].tz ?? plan.tz); // 사진에 시간대가 있으면 찍은 곳의 시각
+      photos.push({ src: await mediaOf(r, key), aspect: r.aspect, time: fmt(wall).slice(11, 16), f: t1 > t0 ? Math.max(0, Math.min(1, (r.utc - t0) / (t1 - t0))) : 0.5, ...(r.lat != null ? { lat: r.lat, lon: r.lon } : {}) });
+    }
+    photos.sort((a, b) => a.f - b.f); photos.splice(3); // 영상에는 구간당 최대 3장
+    if (pts.length || photos.length) transit[i] = { t0, t1, pts, photos };
+  }
   const props: TravelProps = {
     info: { kicker: plan.kicker ?? 'TRAVEL LOG', title: plan.title, sub: plan.sub ?? '', range: plan.range ?? '' },
     colors: { accent: '#ff6b4a', light: '#efe9dc', ink: '#0f2a35', ocean: '#0f2b36', land: '#e8e0cf', ...(plan.colors ?? {}) }, // 기본값은 여행 모드와 같다
-    stops, ...(Object.keys(modeOverride).length ? { modeOverride } : {}),
+    stops, ...(Object.keys(modeOverride).length ? { modeOverride } : {}), ...(Object.keys(transit).length ? { transit } : {}),
   };
   fs.writeFileSync(path.join(work, 'trip.json'), JSON.stringify(props, null, 1));
-  console.log(`정차지 ${stops.length}곳, 사진 ${stops.reduce((a, s) => a + s.photos.length, 0)}장 → ${path.join(work, 'trip.json')}`);
+  console.log(`정차지 ${stops.length}곳, 사진 ${stops.reduce((a, s) => a + s.photos.length, 0)}장, 이동 중 사진 ${Object.values(transit).reduce((a, t) => a + t.photos.length, 0)}장 → ${path.join(work, 'trip.json')}`);
   for (const w of warn) console.log(`[주의] ${w}`);
+  // 그림 카드가 필요한 곳 목록: 이 파일을 보고 그림을 만들어 work\substitutes\<key>.png 로 넣으면 다음 export 때 들어간다
+  const sdir = path.join(work, 'substitutes'); fs.mkdirSync(sdir, { recursive: true });
+  fs.writeFileSync(path.join(sdir, 'needed.json'), JSON.stringify(needed.map((s: any) => ({ key: safe(s.key), file: `${safe(s.key)}.png`, name: s.name, date: s.date, from: s.from, note: s.note, lat: s.lat, lon: s.lon, ...(s.noCoord ? { 좌표: '없음: plan.json 에 lat·lon 을 넣어야 그림과 함께 지도에 나옵니다' } : {}) })), null, 1));
+  if (subs.length) console.log(`그림 카드 ${subs.length}곳: ${subs.join(', ')}`);
+  if (needed.length) console.log(`사진도 그림도 없는 곳 ${needed.length}곳 → ${path.join(sdir, 'needed.json')} (그림을 ${path.join(sdir, "<key>.png")} 로 넣고 export 를 다시 돌리면 들어갑니다)`);
 }
 
 /* ---------- plan: 여행 앱 일정 → plan.json ---------- */
