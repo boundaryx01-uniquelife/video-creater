@@ -279,10 +279,18 @@ async function scan() {
   const auto = rank(recs, Number(arg('picks') ?? 5)), byId = new Map(recs.map((r) => [r.id, r]));
   // 이미 고친 선택(picks.json, picks 폴더에서 지운 사진)은 그대로 둔다. --repick 이면 새로 추천
   const keep = !process.argv.includes('--repick') && fs.existsSync(path.join(work, 'picks.json'));
-  const prev = keep ? syncPicks(work) : {}, picks: Record<string, number[]> = {};
-  for (const s of plan.stops) picks[s.key] = keep && s.key in prev ? prev[s.key].filter((id) => byId.get(id)?.stop === s.key) : (auto[s.key] ?? []);
+  // 사람이 고친 정차지만 유지한다: 지난번 추천(.auto.json)과 그대로 같거나, 남은 사진이 하나도 없으면 새 추천을 쓴다
+  const prev = keep ? syncPicks(work) : {}, lastAuto = readJson<Record<string, number[]>>(path.join(work, 'picks', '.auto.json'), {}), picks: Record<string, number[]> = {};
+  const same = (a: number[] = [], b: number[] = []) => a.length === b.length && a.every((v, i) => v === b[i]);
+  let kept = 0;
+  for (const s of plan.stops) {
+    const mine = (prev[s.key] ?? []).filter((id) => byId.get(id)?.stop === s.key);
+    const edited = keep && s.key in prev && !same(prev[s.key], lastAuto[s.key]) && mine.length > 0;
+    picks[s.key] = edited ? mine : (auto[s.key] ?? []); if (edited) kept++;
+  }
   fs.writeFileSync(idxFile, JSON.stringify({ version: INDEX_VERSION, root: photos, tz: plan.tz, photos: recs }));
   writePicks(work, picks, byId, photos);
+  fs.writeFileSync(path.join(work, 'picks', '.auto.json'), JSON.stringify(auto));
   const nSheets = await sheets(recs, plan, picks, work);
   // 보고서
   const lines = [`사진 ${files.length}개 중 분석 ${recs.length}장, 실패 ${failed.length}장, 건너뜀 ${skipped.length}개${heic ? ` (HEIC ${heic}개는 읽지 못하니 JPG로 바꿔 넣으세요)` : ''}`];
@@ -290,7 +298,7 @@ async function scan() {
   lines.push(`촬영 시각 없음 ${noTime}장, 여행 날짜 밖 ${out}장, 시간대 정보가 없어 계획표 시간대로 본 사진 ${assumed}장`);
   const models = new Map<string, number>(); for (const r of recs) models.set(r.model ?? '(기종 없음)', (models.get(r.model ?? '(기종 없음)') ?? 0) + 1);
   lines.push(`기종: ${[...models].map(([m, n]) => `${m} ${n}장`).join(', ')}  (--shift "기종=분" 으로 폰별 시계를 맞출 수 있음)`);
-  if (keep) lines.push('이전에 고친 선택을 유지했습니다 (새로 추천하려면 --repick)');
+  if (kept) lines.push(`직접 고친 정차지 ${kept}곳은 선택을 유지했습니다 (새로 추천하려면 --repick)`);
   lines.push('', '정차지 | 전체 | 위치로 | 시각으로 | 연사·중복 제외 | 흐림·노출 제외 | 시트 후보 | 고른 컷');
   const keys = [...plan.stops.map((s) => s.key), ...new Set(recs.filter((r) => r.stop?.endsWith('-기타')).map((r) => r.stop!))];
   for (const k of keys) {

@@ -20,7 +20,7 @@ $env:MEDIA_DIR = "C:\trip\work"; $env:PROPS_FILE = "C:\trip\work\travel-props.js
 node scripts/render.mjs video travel-video-sample-vertical C:\trip\trip.mp4
 ```
 
-scan을 다시 돌려도(사진을 더 넣었거나 계획표를 고쳤을 때) 이미 고친 선택은 유지된다. 새로 추천받으려면 `--repick`을 붙인다. 이미 분석한 사진은 다시 읽지 않는다.
+scan을 다시 돌려도(사진을 더 넣었거나 계획표를 고쳤을 때) 직접 고친 정차지의 선택은 유지되고, 고치지 않은 정차지는 새 사진까지 넣어 다시 추천한다. 모두 새로 추천받으려면 `--repick`을 붙인다. 이미 분석한 사진은 다시 읽지 않는다. 같은 사진이 두 폴더에 들어 있으면 연사 묶음으로 합쳐져 한 장만 후보가 된다.
 
 PowerShell에서 `--` 뒤 옵션이 전달되지 않으면 `npm.cmd run sort:photos -- …`로 실행한다.
 
